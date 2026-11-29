@@ -297,6 +297,20 @@ function keepInputs(fn){var ae=document.activeElement,id=ae&&ae.id,ss=ae&&ae.sel
  for(var k in dirty){var el=document.getElementById(k);if(el){el.value=dirty[k];el.dataset.dirty=1}}
  if(id){var el=document.getElementById(id);if(el&&el.tagName=='INPUT'&&document.activeElement!==el){el.focus();try{el.setSelectionRange(ss,ss)}catch(e){}}}}
 document.addEventListener('input',function(e){if(e.target.tagName=='INPUT'&&e.target.id!='q'&&e.target.id!='sq')e.target.dataset.dirty=1});
+function insertDictation(p){p=p||{};var text=String(p.text||''),field=p.field||{},el=null;
+ if(field.id)el=document.getElementById(field.id);
+ if(!el){el=document.activeElement;var tag=el&&(el.tagName||'').toLowerCase();
+  if(!(el&&(tag==='input'||tag==='textarea'||el.isContentEditable)))el=null;
+  if(el&&el.type&&/^(button|submit|checkbox|radio|range|color|file|hidden)$/.test(el.type))el=null}
+ if(!el)return 'no-field';
+ el.focus();
+ if(typeof el.value==='string'){var start=(typeof field.start==='number')?field.start:(el.selectionStart||0);
+  var end=(typeof field.end==='number')?field.end:(el.selectionEnd||start);
+  if(start<0)start=0;if(end<start)end=start;
+  el.value=el.value.slice(0,start)+text+el.value.slice(end);
+  var pos=start+text.length;try{el.setSelectionRange(pos,pos)}catch(e){}
+  el.dispatchEvent(new Event('input',{bubbles:true}));el.dataset.dirty=1;return 'ok'}
+ return 'no-value'}
 document.getElementById('grip').addEventListener('mousedown',e=>{if(e.button===0){e.preventDefault();send({cmd:'dragStart'})}});
 function showTab(tb){UI.tab=tb;document.querySelectorAll('.tab[data-t]').forEach(x=>x.setAttribute('aria-selected',x.dataset.t==tb?'true':'false'));
  document.querySelectorAll('section').forEach(s=>s.classList.toggle('on',s.id==tb));document.getElementById('scroll').scrollTop=0}

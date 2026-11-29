@@ -538,13 +538,13 @@ check("older release: no banner", U.result == "ok" and M.updWanted() == false an
 check("manual check says up to date", fake.lastAlert == M.T("upd_none", M.VERSION))
 M.updResult(200, gh(M.VERSION), false)
 check("same release: no banner", U.result == "ok" and M.updWanted() == false)
-M.updResult(200, gh("v0.3.3"), false)
-check("newer release: banner, latest saved without v", U.result == "new" and U.latest == "0.3.3" and S.updLatest == "0.3.3" and M.updWanted() == true)
-check("newer release: link saved", U.url == "https://github.com/PatoSelekta/taipea/releases/tag/v0.3.3" and S.updUrl == U.url)
-check("newer release: one notification", notes == 1 and S.updNotified == "0.3.3")
-M.updResult(200, gh("v0.3.3"), false)
+M.updResult(200, gh("v0.3.4"), false)
+check("newer release: banner, latest saved without v", U.result == "new" and U.latest == "0.3.4" and S.updLatest == "0.3.4" and M.updWanted() == true)
+check("newer release: link saved", U.url == "https://github.com/PatoSelekta/taipea/releases/tag/v0.3.4" and S.updUrl == U.url)
+check("newer release: one notification", notes == 1 and S.updNotified == "0.3.4")
+M.updResult(200, gh("v0.3.4"), false)
 check("same new release again: no second notification", notes == 1)
-M.updResult(200, gh("v0.3.4", "https://evil.example/x"), false)
+M.updResult(200, gh("v0.3.5", "https://evil.example/x"), false)
 check("bad html_url replaced by the releases page", U.url == rel and notes == 2)
 -- remind me later (7 days) / skip this version
 local now = os.time()
@@ -554,15 +554,15 @@ check("remind later: back after 7 days", M.updWanted(now + 7 * 86400 + 60) == tr
 check("remind later: alert", fake.lastAlert == M.T("upd_later"))
 S.updRemindUntil = nil
 M.updSkip()
-check("skip: this version hidden", S.updSkip == "0.3.4" and M.updWanted() == false and fake.lastAlert == M.T("upd_skipped", "0.3.4"))
-M.updResult(200, gh("v0.3.5"), false)
+check("skip: this version hidden", S.updSkip == "0.3.5" and M.updWanted() == false and fake.lastAlert == M.T("upd_skipped", "0.3.5"))
+M.updResult(200, gh("v0.3.6"), false)
 check("skip: a newer version shows again", M.updWanted() == true and notes == 3)
 -- errors are only logged; the last good answer is kept
 for _, c in ipairs({ { -1, nil, "no network" }, { 403, '{"message":"API rate limit exceeded"}', "HTTP 403" }, { 200, "<html>oops</html>", "bad JSON" },
   { 200, '{"tag_name":"nightly"}', "unreadable tag" }, { 200, '{"name":"x"}', "no tag" } }) do
   fake.lastAlert = nil
   local okc = pcall(M.updResult, c[1], c[2], false)
-  check("error (" .. c[3] .. "): no crash, result err, nothing shown", okc and U.result == "err" and fake.lastAlert == nil and U.latest == "0.3.5" and notes == 3)
+  check("error (" .. c[3] .. "): no crash, result err, nothing shown", okc and U.result == "err" and fake.lastAlert == nil and U.latest == "0.3.6" and notes == 3)
 end
 M.updResult(-1, nil, true)
 check("manual check error: alert", fake.lastAlert == M.T("upd_err"))
@@ -735,7 +735,7 @@ do
   hs.fs.attributes, M.cfg.rec, M.cfg.whisper, M.cfg.language = oldAttr, oldRec, oldWhisper, oldLang
   M.afterWhisper, M._lv = realAW, nil
   M.cfg.uiLanguage = "auto"
-  check("version 0.3.2", M.VERSION == "0.3.2")
+  check("version 0.3.3", M.VERSION == "0.3.3")
 end
 -- ---------- v0.2.8: quiet-tail trim and trailing phrase guard ----------
 do
@@ -1636,14 +1636,14 @@ do
     src:find("fabResizeDown", 1, true) and src:find("function setOp(o)", 1, true))
   check("overlayHTML has setLbl for icons-only Stop buttons",
     src:find("function setLbl(on,a,b,c)", 1, true) ~= nil)
-  check("version 0.3.2 in Lua, installer and build-app",
-    M.VERSION == "0.3.2"
+  check("version 0.3.3 in Lua, installer and build-app",
+    M.VERSION == "0.3.3"
     and (function()
       local f = io.open((arg[0]:match("^(.*)/") or ".") .. "/../install.sh"); if not f then return false end
       local s = f:read("a"); f:close()
-      return s:find('TAIPEA_VERSION="0.3.2"', 1, true) ~= nil
+      return s:find('TAIPEA_VERSION="0.3.3"', 1, true) ~= nil
     end)()
-    and src:find('local VERSION = "0.3.2"', 1, true) ~= nil)
+    and src:find('local VERSION = "0.3.3"', 1, true) ~= nil)
 
   -- Whisper output guard (after Whisper, before cleanup)
   check("whisperGuard default on", M.DEFAULTS.whisperGuard == true and M.cfg.whisperGuard ~= false)
@@ -2221,6 +2221,273 @@ do
     src:find('r.rep:match("[A-Za-z0-9]")', 1, true) ~= nil)
 
   M.cfg.slashReplace = oldSlash
+end
+
+-- ---------- v0.3.3: Dock open crash, dictation into the app's own fields ----------
+do
+  local src = io.open((arg[0]:match("^(.*)/") or ".") .. "/../src/taipea.lua"):read("*a")
+  local ui = io.open((arg[0]:match("^(.*)/") or ".") .. "/../src/ui/app.html"):read("*a")
+  local function upindex(fn, name)
+    local i = 1
+    while true do
+      local n = debug.getupvalue(fn, i)
+      if not n then return nil end
+      if n == name then return i end
+      i = i + 1
+    end
+  end
+  local function setUp(fn, name, value)
+    local i = upindex(fn, name)
+    if not i then return false end
+    debug.setupvalue(fn, i, value)
+    return true
+  end
+
+  check("v0.3.3 helpers live on M (no extra main-chunk locals)",
+    type(M.hsApp) == "function" and type(M.activateSelf) == "function"
+    and type(M.appWinFocused) == "function" and type(M.captureSelfField) == "function"
+    and type(M.insertIntoAppField) == "function"
+    and not src:find("\nlocal function hsApp", 1, true)
+    and not src:find("\nlocal function activateSelf", 1, true)
+    and not src:find("\nlocal function appWinFocused", 1, true)
+    and not src:find("\nlocal function captureSelfField", 1, true)
+    and not src:find("\nlocal function insertIntoAppField", 1, true))
+  check("openApp no longer calls get():activate()",
+    not src:find('hs.application.get("org.hammerspoon.Hammerspoon"):activate()', 1, true)
+    and src:find("M.activateSelf()", 1, true)
+    and src:find("if not appWin then return end", 1, true))
+  check("paste_self_clip EN and ES",
+    M.STR.en.paste_self_clip == "Couldn't put the text in the app box; it's on the clipboard. Click the box and paste."
+    and M.STR.es.paste_self_clip == "No se pudo poner el texto en la casilla de la app; está en el portapapeles. Haz clic en la casilla y pégalo.")
+  check("insertDictation is in the window UI",
+    ui:find("function insertDictation(p)", 1, true)
+    and ui:find("return 'no-field'", 1, true)
+    and ui:find("return 'no-value'", 1, true)
+    and ui:find("return 'ok'", 1, true))
+  check("window targets stay at least 60px", ui:find("button{min-height:60px", 1, true) ~= nil)
+
+  local oldFront = hs.application.frontmostApplication
+  local oldFor = hs.application.applicationsForBundleID
+  local oldRun = hs.application.runningApplications
+  local oldGet = hs.application.get
+  local oldWindow = hs.window
+  local oldEnc = hs.json.encode
+  local BID = "org.hammerspoon.Hammerspoon"
+  local function app(id, onAct)
+    return { bundleID = function() return id end, activate = function() if onAct then onAct() end end }
+  end
+  local function calls()
+    hs.application.applicationsForBundleID = function() error("no bundle list") end
+    hs.application.runningApplications = function() error("no running list") end
+    hs.application.get = function() return nil end
+  end
+
+  calls()
+  local okNil, hsNil = pcall(M.hsApp)
+  check("hsApp returns nil when every lookup fails", okNil and hsNil == nil)
+  local act = 0
+  local okAct = pcall(M.activateSelf)
+  check("activateSelf does nothing when the app object is missing", okAct and act == 0)
+
+  local viaBundle = app(BID, function() act = act + 1 end)
+  hs.application.applicationsForBundleID = function(id) if id == BID then return { viaBundle } end return {} end
+  check("hsApp prefers applicationsForBundleID", M.hsApp() == viaBundle)
+  M.activateSelf()
+  check("activateSelf activates the Hammerspoon object", act == 1)
+
+  local viaRun = app(BID)
+  hs.application.applicationsForBundleID = function() return {} end
+  hs.application.runningApplications = function()
+    return { app("com.apple.TextEdit"), { bundleID = function() error("dead") end }, viaRun }
+  end
+  check("hsApp falls back to runningApplications", M.hsApp() == viaRun)
+
+  local viaGet = app(BID)
+  hs.application.runningApplications = function() return { app("com.apple.Finder") } end
+  hs.application.get = function(name) if name == BID then return viaGet end return nil end
+  check("hsApp falls back to application.get", M.hsApp() == viaGet)
+
+  hs.application.applicationsForBundleID = function() return "nope" end
+  hs.application.runningApplications = function() return "nope" end
+  hs.application.get = function() error("spotlight hint") end
+  check("hsApp ignores a non-table list and a throwing get", M.hsApp() == nil)
+
+  check("app window is not focused when it does not exist", M.appWinFocused() == false)
+  local saw = {}
+  M.insertIntoAppField("orphan", function(ok) saw.insert = ok end)
+  check("insertIntoAppField reports failure with no window", saw.insert == false)
+  M.captureSelfField()
+  check("captureSelfField does nothing with no window", M.selfField == nil)
+
+  local model = os.tmpname()
+  do local f = io.open(model, "w"); if f then f:write("model"); f:close() end end
+  local oldModel, oldRec, oldWhisper = M.cfg.modelName, M.cfg.rec, M.cfg.whisper
+  local oldAction, oldCleanup = M.cfg.defaultAction, M.cfg.cleanup
+  M.cfg.modelName, M.cfg.rec, M.cfg.whisper = model, "/usr/local/bin/rec", "/usr/local/bin/whisper-cli"
+  M.cfg.defaultAction, M.cfg.cleanup = "paste", false
+
+  local prev = app("com.apple.TextEdit")
+  M.lastApp = prev
+  hs.application.frontmostApplication = function() return app("com.apple.TextEdit") end
+  M._setCancelled(false)
+  M._setState("idle")
+  local started = pcall(M.start)
+  check("start from another app keeps that app", started and M.pasteIntoSelf == false and M.lastApp ~= prev and M.lastApp:bundleID() == "com.apple.TextEdit")
+  pcall(M.cancel)
+  M._setCancelled(false)
+  M._setState("idle")
+
+  local kept = app("com.apple.Notes")
+  M.lastApp = kept
+  hs.application.frontmostApplication = function() return app(BID) end
+  started = pcall(M.start)
+  check("start from Taipea with no field still pastes into the previous app",
+    started and M.pasteIntoSelf == false and M.lastApp == kept)
+  pcall(M.cancel)
+  M._setCancelled(false)
+  M._setState("idle")
+
+  local callsJS = {}
+  local win = { _vis = true, _id = 42 }
+  function win:isVisible() return self._vis end
+  function win:hswindow()
+    if not self._hw then return nil end
+    local id = self._id
+    return { id = function() return id end, focus = function() win._focused = true end }
+  end
+  function win:evaluateJavaScript(script, cb)
+    callsJS[#callsJS + 1] = { script = script, cb = cb }
+  end
+  win._hw = {}
+  local focused = { id = function() return 42 end }
+  hs.window = { focusedWindow = function() return focused end }
+  check("test can see the app window upvalue", setUp(M.appWinFocused, "appWin", win) and M.appWinRef() == win)
+  check("app window focused when it is the focused window", M.appWinFocused() == true)
+  win._vis = false
+  check("hidden app window is not focused", M.appWinFocused() == false)
+  win._vis = true
+  focused = { id = function() return 7 end }
+  hs.window.focusedWindow = function() return focused end
+  check("a different focused window is not the app", M.appWinFocused() == false)
+  focused = { id = function() return 42 end }
+  hs.window.focusedWindow = function() return focused end
+  win._hw = nil
+  check("app window without a native window is not focused", M.appWinFocused() == false)
+  win._hw = {}
+
+  M.lastApp = kept
+  callsJS = {}
+  started = pcall(M.start)
+  check("start in a focused Taipea field does not replace the previous app",
+    started and M.pasteIntoSelf == true and M.lastApp == kept and #callsJS == 1
+    and callsJS[1].script:find("document.activeElement", 1, true))
+  callsJS[1].cb({ id = "w_h_0", start = 2, ["end"] = 4 })
+  check("captureSelfField remembers the focused field",
+    M.pasteIntoSelf == true and type(M.selfField) == "table" and M.selfField.id == "w_h_0" and M.selfField.start == 2 and M.selfField["end"] == 4)
+  pcall(M.cancel)
+  M._setCancelled(false)
+  M._setState("idle")
+
+  M.pasteIntoSelf = true
+  M.selfField = nil
+  M.lastApp = kept
+  callsJS = {}
+  started = pcall(M.start)
+  check("start captures the field again", started and M.pasteIntoSelf == true and M.lastApp == kept and #callsJS >= 1)
+  local capCb = callsJS[#callsJS].cb
+  capCb(false)
+  check("no text field falls back to the previous app without changing it",
+    M.pasteIntoSelf == false and M.lastApp == kept)
+  pcall(M.cancel)
+  M._setCancelled(false)
+  M._setState("idle")
+
+  hs.json.encode = function(v)
+    if type(v) == "table" and v.text ~= nil and v.history == nil and v.cfg == nil then
+      local field = "null"
+      if type(v.field) == "table" then
+        field = string.format('{"id":%q,"start":%s,"end":%s}', tostring(v.field.id or ""), tostring(v.field.start or 0), tostring(v.field["end"] or 0))
+      end
+      return string.format('{"text":%q,"field":%s}', v.text, field)
+    end
+    return oldEnc(v)
+  end
+
+  local pasted = 0
+  local target = { bundleID = function() return "com.apple.TextEdit" end, activate = function() pasted = pasted + 1 end }
+  local realPB = hs.pasteboard
+  local clip
+  hs.pasteboard = { setContents = function(t) clip = t end, readAllData = function() return {} end, writeAllData = function() end }
+  fake.lastAlert = nil
+  M.pasteIntoSelf = true
+  M.selfField = { id = "w_h_0", start = 1, ["end"] = 1 }
+  M.lastApp = kept
+  callsJS = {}
+  M._setCancelled(false)
+  M.LIVE.gen = M.LIVE.gen or 0
+  M.finish("hello from the box", nil, M.LIVE.gen)
+  local renderCall
+  for _, c in ipairs(callsJS) do if c.script:find("insertDictation(", 1, true) and c.script:find("render(", 1, true) then renderCall = c end end
+  check("finish queues insertDictation after render and does not paste elsewhere",
+    renderCall ~= nil and renderCall.script:find('"text":"hello from the box"', 1, true)
+    and M.pasteIntoSelf == true and clip == nil and pasted == 0 and M.lastApp == kept)
+  renderCall.cb("ok")
+  check("a successful field insert does not copy to the clipboard",
+    M.pasteIntoSelf == false and M.selfField == nil and clip == nil and fake.lastAlert == nil and pasted == 0)
+
+  fake.lastAlert = nil
+  clip = nil
+  callsJS = {}
+  M.pasteIntoSelf = true
+  M.selfField = { id = "sq", start = 0, ["end"] = 0 }
+  M._setCancelled(false)
+  M.finish("missed field text", nil, M.LIVE.gen)
+  renderCall = nil
+  for _, c in ipairs(callsJS) do if c.script:find("insertDictation(", 1, true) then renderCall = c end end
+  check("missed field waits for the render callback", renderCall ~= nil and clip == nil)
+  renderCall.cb("no-field")
+  check("a missed field copies the text and shows the bilingual notice",
+    clip == "missed field text" and fake.lastAlert == M.T("paste_self_clip") and M.pasteIntoSelf == false and pasted == 0)
+
+  setUp(M.appWinFocused, "appWin", nil)
+  fake.lastAlert = nil
+  clip = nil
+  M.pasteIntoSelf = true
+  M.selfField = { id = "w_r_0", start = 0, ["end"] = 0 }
+  M.lastApp = kept
+  M._setCancelled(false)
+  M.finish("hidden window text", nil, M.LIVE.gen)
+  check("hidden window copies the text instead of pasting into the previous app",
+    clip == "hidden window text" and fake.lastAlert == M.T("paste_self_clip")
+    and M.pasteIntoSelf == false and pasted == 0 and M.lastApp == kept)
+
+  clip = nil
+  fake.lastAlert = nil
+  M.pasteIntoSelf = true
+  M.cfg.defaultAction = "copy"
+  M._setState("rec")
+  M.stop("copy")
+  M._setCancelled(false)
+  M._setState("idle")
+  M.finish("copy only please", nil, M.LIVE.gen)
+  check("copy-only still copies and does not insert into the app field",
+    clip == "copy only please" and fake.lastAlert == M.T("copied_clip") and M.pasteIntoSelf == true)
+
+  hs.pasteboard = realPB
+  hs.json.encode = oldEnc
+  hs.window = oldWindow
+  hs.application.frontmostApplication = oldFront
+  hs.application.applicationsForBundleID = oldFor
+  hs.application.runningApplications = oldRun
+  hs.application.get = oldGet
+  setUp(M.appWinFocused, "appWin", nil)
+  M.pasteIntoSelf, M.selfField = false, nil
+  M._afterPush, M._jsAfterRender = nil, nil
+  M.cfg.modelName, M.cfg.rec, M.cfg.whisper = oldModel, oldRec, oldWhisper
+  M.cfg.defaultAction, M.cfg.cleanup = oldAction, oldCleanup
+  M._setCancelled(false)
+  M._setState("idle")
+  os.remove(model)
 end
 print(string.format("%d passed, %d failed", pass, fail))
 os.exit(fail == 0 and 0 or 1)
