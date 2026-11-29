@@ -1,5 +1,5 @@
 -- Taipea ("it types for you"): hands-free, 100% local dictation for macOS.
--- Hammerspoon module. https://selektdev.com · MIT License · v0.3.2
+-- Hammerspoon module. https://selektdev.com · MIT License · v0.3.3
 -- Data (models, settings, history, logs) lives in ~/Library/Application Support/Taipea
 require("hs.ipc")
 local HOME = os.getenv("HOME")
@@ -182,7 +182,7 @@ local NEWSTR = {
   fab_size="Floating button: %s px", fab_idle="Start dictation", fab_rec="Stop & Paste", sat_copy="Stop & Copy only", sat_cancel="Cancel", fab_busy="Working…", fab_listening="Listening for “%s”", fab_reset="Floating button position reset",
   wd_reset="Processing got stuck, so it was reset. Your audio is kept: 🎙 › Recover last recording", wd_empty="The recording was empty, nothing to transcribe. Check the microphone.", wd_nowhisper="Speech engine (whisper-cli) not found. Your audio is kept for recovery.",
   fab_on="Floating button: ON", card_on="Recording card: shown with the floating button", card_off="Recording card: hidden while the floating button is on", fab_off="Floating button: OFF",
-  words_saved="Custom words saved", words_bad="Fill in both boxes: what Whisper hears and what to write",
+  words_saved="Custom words saved", words_bad="Fill in both boxes: what Whisper hears and what to write", paste_self_clip="Couldn't put the text in the app box; it's on the clipboard. Click the box and paste.",
   look_set="Display updated",
   fab_hidden="Floating button hidden (press %s to show it again)", fab_tap_key="Option + Command",
   k_none="No shortcut", k_need2="Use at least two modifier keys (for example Control + Command)", k_single="Add Control, Option or Command (a single key would type too)",
@@ -216,7 +216,7 @@ local NEWSTR = {
   fab_size="Botón flotante: %s px", fab_idle="Empezar a dictar", fab_rec="Parar y pegar", sat_copy="Parar y solo copiar", sat_cancel="Cancelar", fab_busy="Trabajando…", fab_listening="Escuchando «%s»", fab_reset="Posición del botón flotante restablecida",
   wd_reset="El procesamiento se trabó y se reinició. Tu audio está guardado: 🎙 › Recuperar la última grabación", wd_empty="La grabación quedó vacía, no hay nada que transcribir. Revisa el micrófono.", wd_nowhisper="No se encontró el motor de voz (whisper-cli). Tu audio está guardado para recuperarlo.",
   fab_on="Botón flotante: SÍ", card_on="Tarjeta de grabación: se muestra con el botón flotante", card_off="Tarjeta de grabación: oculta mientras el botón flotante está activo", fab_off="Botón flotante: NO",
-  words_saved="Palabras propias guardadas", words_bad="Llena las dos casillas: lo que oye Whisper y lo que se debe escribir",
+  words_saved="Palabras propias guardadas", words_bad="Llena las dos casillas: lo que oye Whisper y lo que se debe escribir", paste_self_clip="No se pudo poner el texto en la casilla de la app; está en el portapapeles. Haz clic en la casilla y pégalo.",
   look_set="Pantalla actualizada",
   fab_hidden="Botón flotante oculto (presiona %s para mostrarlo otra vez)", fab_tap_key="Opción + Comando",
   k_none="Sin atajo", k_need2="Usa al menos dos teclas modificadoras (por ejemplo Control + Comando)", k_single="Agrega Control, Opción o Comando (una sola tecla también escribiría)",
@@ -2040,9 +2040,29 @@ local function finish(raw, cleaned, gen)
   if text == "" then refresh(); M.micProblem(T("no_speech")); return end
   M.micWarn = false
   addHistory((raw or ""):gsub("^%s+",""):gsub("%s+$",""), cleaned and text or nil)
+  if M.pasteIntoSelf and not recovering and mode~="copy" then
+    M._jsAfterRender = "insertDictation("..hs.json.encode({text=text, field=M.selfField})..")"
+    M._afterPush = function(r)
+      M.activateSelf()
+      if appWin then local hw=appWin.hswindow and appWin:hswindow(); if hw then pcall(function() hw:focus() end) end end
+      if r=="ok" then log("PASTED: "..text)
+      else
+        hs.pasteboard.setContents(text)
+        hs.alert.show(T("paste_self_clip"), 6)
+        log("COPIED (app field missed): "..tostring(r).." "..text)
+      end
+      M.pasteIntoSelf, M.selfField = false, nil
+    end
+  end
   refresh()
   if recovering then hs.pasteboard.setContents(text); hs.alert.show(T("recovered"), 4); log("RECOVERED: "..text)
   elseif mode=="copy" then hs.pasteboard.setContents(text); hs.alert.show(T("copied_clip")); log("COPIED: "..text)
+  elseif M.pasteIntoSelf then
+    -- pushState did not take the after-render hook (window hidden): insert now, or copy
+    if M._afterPush then
+      local cb = M._afterPush; M._afterPush, M._jsAfterRender = nil, nil
+      M.insertIntoAppField(text, function(ok) cb(ok and "ok" or "no-field") end)
+    end
   elseif doPaste(text, targetApp) ~= false then log("PASTED: "..text) end
 end
 M.finish = finish
@@ -3327,8 +3347,16 @@ function M.start()
   if state ~= "idle" then return end
   do local why = preflight(); if why then hs.alert.show(why, 6); log("cannot start: "..why); return end end
   targetApp = hs.application.frontmostApplication()
-  if targetApp and targetApp:bundleID()=="org.hammerspoon.Hammerspoon" then targetApp = M.lastApp end
-  M.lastApp = targetApp
+  M.pasteIntoSelf, M.selfField = false, nil
+  local bid = targetApp and targetApp:bundleID()
+  if bid=="org.hammerspoon.Hammerspoon" and M.appWinFocused() then
+    -- dictating into a field in this app (Custom words, search, …): paste back into that field
+    M.pasteIntoSelf = true
+    M.captureSelfField()
+  else
+    if bid=="org.hammerspoon.Hammerspoon" then targetApp = M.lastApp end
+    M.lastApp = targetApp
+  end
   cancelled, mode = false, (cfg.defaultAction=="copy" and "copy" or "paste")
   M.liveBegin()
   local gen = M.LIVE.gen
@@ -3482,7 +3510,12 @@ pushState = function()
   if #(cfg.customWords or {})==0 then js = js:gsub('"customWords":{}','"customWords":[]') end
   if #(cfg.hideApps or {})==0 then js = js:gsub('"hideApps":{}','"hideApps":[]') end
   if #mics==0 then js = js:gsub('"mics":{}','"mics":[]') end
-  appWin:evaluateJavaScript("render("..js..")")
+  local extra, cb = M._jsAfterRender or "", M._afterPush
+  M._jsAfterRender, M._afterPush = nil, nil
+  local ok, err = pcall(function()
+    appWin:evaluateJavaScript("render("..js..")"..(extra~="" and (";"..extra) or ""), function(r) if cb then cb(r) end end)
+  end)
+  if not ok then log("pushState JS: "..tostring(err)); if cb then cb(nil) end end
 end
 
 function M.handle(a)
@@ -3625,6 +3658,68 @@ function M.appSize(sf)
   if cfg.uiSize == "compact" then return math.min(math.floor(640 * k + 0.5), sf.w - 40), math.min(math.floor(680 * k + 0.5), sf.h - 80) end
   return math.min(760 * k, sf.w - 40), sf.h - 80
 end
+-- Hammerspoon's hs.application.get can return nil (and print a Spotlight hint) even for
+-- Hammerspoon itself. Calling :activate() on that nil crashed openApp when the Dock
+-- launcher fired taipea:// (the line used to be: hs.application.get(...):activate()).
+function M.hsApp()
+  local ok, list = pcall(hs.application.applicationsForBundleID, "org.hammerspoon.Hammerspoon")
+  if ok and type(list)=="table" and list[1] then return list[1] end
+  ok, list = pcall(hs.application.runningApplications)
+  if ok and type(list)=="table" then
+    for _, a in ipairs(list) do
+      local ok2, id = pcall(function() return a:bundleID() end)
+      if ok2 and id=="org.hammerspoon.Hammerspoon" then return a end
+    end
+  end
+  local ok3, a = pcall(hs.application.get, "org.hammerspoon.Hammerspoon")
+  if ok3 and a then return a end
+  return nil
+end
+function M.activateSelf()
+  local a = M.hsApp()
+  if a then pcall(function() a:activate() end) else log("activateSelf: Hammerspoon app object not found") end
+end
+-- true when the Taipea window is the focused window (settings, history, etc.)
+function M.appWinFocused()
+  if not appWin then return false end
+  local ok, vis = pcall(function() return appWin:isVisible() end)
+  if not ok or not vis then return false end
+  local hw = appWin.hswindow and appWin:hswindow()
+  if not hw then return false end
+  local fw = hs.window.focusedWindow()
+  local hid = hw.id and hw:id()
+  local fid = fw and fw.id and fw:id()
+  return hid and fid and hid==fid
+end
+-- remember which text field was focused so we can paste into it after cleanup
+function M.captureSelfField()
+  if not appWin then return end
+  appWin:evaluateJavaScript([[(function(){
+    var el=document.activeElement;
+    if(!el) return false;
+    var tag=(el.tagName||'').toLowerCase();
+    if(!(tag==='input'||tag==='textarea'||el.isContentEditable)) return false;
+    if(el.type && /^(button|submit|checkbox|radio|range|color|file|hidden)$/.test(el.type)) return false;
+    return {id:el.id||'', start:el.selectionStart, end:el.selectionEnd};
+  })()]], function(info)
+    if M.pasteIntoSelf and type(info)=="table" and (info.id or "")~="" then
+      M.selfField = info
+      log("paste into app field: "..tostring(info.id))
+    elseif M.pasteIntoSelf and (info==false or info==nil) then
+      M.pasteIntoSelf = false
+      targetApp = M.lastApp
+      log("app window focused but no text field, will paste into the previous app")
+    end
+  end)
+end
+function M.insertIntoAppField(text, cb)
+  cb = cb or function() end
+  if not appWin then cb(false); return end
+  M.activateSelf()
+  local hw = appWin.hswindow and appWin:hswindow()
+  if hw then pcall(function() hw:focus() end) end
+  appWin:evaluateJavaScript("insertDictation("..hs.json.encode({text=text, field=M.selfField})..")", function(r) cb(r=="ok") end)
+end
 function M.openApp()
   local front = hs.application.frontmostApplication()
   if front and front:bundleID() ~= "org.hammerspoon.Hammerspoon" then M.lastApp = front end
@@ -3642,8 +3737,8 @@ function M.openApp()
   do local nf = clampFrame(appWin:frame()); appWin:frame(nf)
     local sp = settings.get("taipea.appPos"); if sp and (sp.x~=nf.x or sp.y~=nf.y) then settings.set("taipea.appPos", {x=nf.x, y=nf.y}) end end
   appWin:level(hs.drawing.windowLevels.normal):show()
-  after(0.1, function() local hw=appWin:hswindow(); if hw then hw:focus() end end)
-  hs.application.get("org.hammerspoon.Hammerspoon"):activate()
+  after(0.1, function() if not appWin then return end; local hw=appWin:hswindow(); if hw then hw:focus() end end)
+  M.activateSelf()
   updateLook()
   M.axOK()
   after(0.5, pushState)
@@ -3728,7 +3823,7 @@ end)
 -- if it is newer than VERSION, shows a banner in the window, a menu item and one notification per
 -- version. Nothing is downloaded or run: the button only opens the GitHub release page. Errors are
 -- only logged. Turn it off in Settings › Updates or with checkForUpdates = false in config.lua.
-local VERSION = "0.3.2"
+local VERSION = "0.3.3"
 M.VERSION = VERSION
 local function parseVer(s)
   if type(s) ~= "string" then return nil end

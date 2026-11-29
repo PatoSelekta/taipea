@@ -4,6 +4,12 @@ All notable changes to Taipea are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.3] - 2026-11-29
+
+### Fixed
+- **Opening Taipea from the Dock no longer crashes.** `hs.application.get` can return nil even for Hammerspoon itself (it may also print a Spotlight "alternate names" hint). The Dock launcher (`taipea://`) called `:activate()` on that nil and Taipea crashed while opening the window. Taipea now looks up the Hammerspoon app safely and only activates it when that object exists. The delayed window focus also checks that the window is still there.
+- **Dictation into Taipea's own text fields.** If dictation starts while a text field in the Taipea window is focused (Custom words, search, and the other boxes), the cleaned text is inserted into that field when dictation finishes. If the field cannot be updated, the text is copied to the clipboard and a short notice explains that, in English and Spanish. Starting from the floating button, or with the Taipea window in front but no text field focused, still pastes into the previous app. The previous app is not replaced when the text goes into a field in this app.
+
 ## [0.3.2] - 2026-11-22
 
 ### Added
